@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-KERNEL_TYPES = ("all_reduce", "all_gather", "reduce_scatter", "all_reduce_rmsnorm")
+KERNEL_TYPES = ("all_reduce", "all_gather", "reduce_scatter", "all_reduce_rmsnorm", "all_to_all_v")
 PROTOS = ("simple", "ll", "ll128", "lamport")
 MODES = ("pull", "push")
 

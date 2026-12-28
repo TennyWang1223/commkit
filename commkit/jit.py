@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import functools
 import importlib.util
 import os
 import shutil
@@ -53,7 +54,6 @@ HIP_FLAGS = [
     "-mllvm -enable-post-misched=0",
     "-mllvm -amdgpu-early-inline-all=true",
     "-mllvm -amdgpu-function-calls=false",
-    "-mllvm -amdgpu-coerce-illegal-types=1",
     "-Wno-unused-result",
     "-Wno-switch-bool",
     "-Wno-vla-cxx-extension",
@@ -62,7 +62,17 @@ HIP_FLAGS = [
     "-Wno-missing-template-arg-list-after-template-kw",
 ]
 
+# Not every ROCm's clang knows these (7.2.4 does not); like aiter, use them
+# where they are accepted.
+OPTIONAL_HIP_FLAGS = ["-mllvm -amdgpu-coerce-illegal-types=1"]
+
 _loaded: dict[tuple[str, str], object] = {}
+
+
+@functools.lru_cache(maxsize=None)
+def _accepts(flag: str) -> bool:
+    cmd = [HIPCC, *flag.split(), "-x", "hip", "-E", "-P", "-", "-o", os.devnull]
+    return subprocess.run(cmd, input="int main() {}", capture_output=True, text=True).returncode == 0
 
 
 def _ninja() -> str:
@@ -89,7 +99,8 @@ def _includes() -> list[str]:
 
 
 def _manifest(module: str, sources: list[Path], arch: str, extra_flags: list[str]) -> str:
-    flags = HIP_FLAGS + [f"--offload-arch={arch}", f"-DCOMMKIT_MODULE_NAME={module}"]
+    flags = HIP_FLAGS + [f for f in OPTIONAL_HIP_FLAGS if _accepts(f)]
+    flags += [f"--offload-arch={arch}", f"-DCOMMKIT_MODULE_NAME={module}"]
     flags += _includes() + list(extra_flags)
     lines = [
         "ninja_required_version = 1.3",

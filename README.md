@@ -2,7 +2,9 @@
 
 Communication kernels for AMD GPUs, one kernel per name. HIP kernels, a thin
 Python layer, torch unit tests, JIT compilation (the aiter layout, without
-aiter's dispatch). The kernels are ported from aiter's custom all-reduce.
+aiter's dispatch). The kernels are ported from aiter's custom all-reduce,
+except `all_to_all_v`, which is new here
+([27% to 30% less time than RCCL on recorded training traffic](docs/all_to_all_v.md)).
 
 ```python
 import torch, torch.distributed as dist
@@ -30,6 +32,7 @@ dispatch: a kernel takes the arguments or raises `ValueError` saying why.
 | `all_gather` | `run(x, dim=0, out=None) -> out`, dim is the first or the last dim |
 | `reduce_scatter` | `run(x, dim=0, out=None) -> out`, chunk `rank` along dim |
 | `all_reduce_rmsnorm` | `run(x, residual, weight, eps=1e-6, gemma_norm=False) -> (out, residual_out)` |
+| `all_to_all_v` | `run(x, send_rows, recv_rows, out=None) -> out`, rows along dim 0 (gfx9 only) |
 
 ## Kernel names
 
@@ -64,6 +67,7 @@ csrc/
   include/opus/              aiter's opus (dtypes, vectors, casts)
   include/commkit/common.cuh arch-agnostic device helpers (casts, packed sums, warp reduce)
   include/commkit/host.hpp   launch-file helpers (dtype / world-size dispatch, pybind)
+  include/commkit/relay_plan.hpp  route planner of all_to_all_v
   runtime/runtime.cu         device memory + hipIpc handles
   gfx9/                      gfx942 / gfx950 (wave64)
     proto/                   arch.cuh simple.cuh ll.cuh ll128.cuh lamport.cuh
@@ -105,7 +109,8 @@ python -m commkit                                   # all kernels of this arch
 python -m commkit all_reduce/simple_pull_1shot      # some
 ```
 
-Compiler flags match aiter's JIT, including `-DOPUS_FP32_to_BF16_DEFAULT=5`
+Compiler flags match aiter's JIT (one that not every ROCm knows is dropped
+where the compiler rejects it), including `-DOPUS_FP32_to_BF16_DEFAULT=5`
 (round-to-nearest-even bf16; opus otherwise truncates on gfx942).
 Environment: `ROCM_PATH`, `COMMKIT_HIPCC`, `COMMKIT_JIT_DIR`, `COMMKIT_ARCH`.
 
@@ -123,6 +128,7 @@ python tests/test_all_reduce.py -t 8 -k lamport_1shot_warpsplit,ll_1shot -s 8k,6
 python tests/test_all_reduce_rmsnorm.py -t 8 -k "lamport_2shot:split=2" --no-acc
 python tests/test_all_gather.py --no-perf            # accuracy only
 python tests/test_reduce_scatter.py
+python tests/test_all_to_all_v.py --rccl             # with RCCL next to it
 python tests/test_api.py                             # registry, argument checks, input_buffer()
 ```
 
@@ -136,7 +142,7 @@ python tests/test_api.py                             # registry, argument checks
   kernels read `input_buffer()`, like aiter's registered graph path). A graph
   slower than eager fails the run, as does a mismatch or a hang.
 - `python -m pytest tests/` runs the same full defaults.
-- Nothing uses RCCL: the tests run torch.distributed on gloo, and commkit
+- Nothing uses RCCL, except `test_all_to_all_v.py --rccl` to time it: the tests run torch.distributed on gloo, and commkit
   exchanges its IPC handles through the process group's TCPStore, never through
   a collective, whatever backend the group has.
 
@@ -176,6 +182,7 @@ The tests pick it up from the registry.
 | | `lamport_1shot_flat` | lamportArRmsFlat | `block` 0 (a row) / 64 / 128 / 256 |
 | | `lamport_1shot_warpsplit` | lamportArRmsWaveSplit | `groups` 1 / 2 / 4 / 8 |
 | | `lamport_2shot` | lamportArRmsTwoShot | `split` 1 / 2 / 4, at most 128 rows |
+| all_to_all_v | `simple_pull_relay` | (new) | 16-byte rows, eager only; [design and performance](docs/all_to_all_v.md) |
 
 World sizes 2 / 4 / 8. The simple kernels take fp32 / fp16 / bf16.
 

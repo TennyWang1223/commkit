@@ -41,9 +41,10 @@ def test_registry():
             assert k.mode == "push", f"{k.name}: LL / LL128 / lamport kernels push"
         src = jit.kernel_source(k.family, k.kernel_type, k.mode, k.name)
         assert src.is_file() and src.with_suffix(".cuh").is_file(), f"{k.name}: no {src}(h)"
-    # every kernel type has kernels on this arch
+    # every kernel type has kernels on this arch (all_to_all_v: gfx9 only)
     here = commkit.list_kernels()
-    assert {k.kernel_type for k in here} == set(KERNEL_TYPES)
+    missing = set() if here[0].family == "gfx9" else {"all_to_all_v"}
+    assert {k.kernel_type for k in here} == set(KERNEL_TYPES) - missing
 
 
 def _api_worker(rank: int, world_size: int, port: int):

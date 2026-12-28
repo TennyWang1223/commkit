@@ -276,6 +276,45 @@ class ReduceScatterOp(Op):
         raise NotImplementedError
 
 
+class AllToAllVOp(Op):
+    """run(x, send_rows, recv_rows, out=None) -> out: torch's
+    all_to_all_single with splits. The first send_rows[0] rows of x go to rank
+    0, the next send_rows[1] to rank 1, ...; out is recv_rows[0] rows from
+    rank 0, then rank 1's, ... send_rows[j] here equals recv_rows[i] there."""
+
+    def run(self, x: torch.Tensor, send_rows, recv_rows, out: torch.Tensor | None = None) -> torch.Tensor:
+        self.check_tensor(x)
+        if x.dim() == 0:
+            self.fail("input must have at least one dim")
+        send_rows, recv_rows = [int(n) for n in send_rows], [int(n) for n in recv_rows]
+        for what, rows in (("send_rows", send_rows), ("recv_rows", recv_rows)):
+            if len(rows) != self.world_size or min(rows) < 0:
+                self.fail(f"{what} must be {self.world_size} counts >= 0")
+        if sum(send_rows) != x.shape[0]:
+            self.fail(f"send_rows add up to {sum(send_rows)}, the input has {x.shape[0]} rows")
+        row_bytes = math.prod(x.shape[1:]) * x.element_size()
+        if row_bytes == 0:
+            self.fail("rows must not be empty")
+        self.check_input(x, row_bytes)
+        shape = (sum(recv_rows), *x.shape[1:])
+        if out is None:
+            out = x.new_empty(shape)
+        else:
+            self.check_like(out, x, "out", shape)
+            a, b = x.data_ptr(), out.data_ptr()
+            if x.numel() and out.numel() and a < b + nbytes_of(out) and b < a + nbytes_of(x):
+                self.fail("out must not overlap the input")
+        # also with nothing to send or receive: the other ranks wait for this one
+        self.launch(x, out, send_rows, recv_rows, row_bytes)
+        return out
+
+    def check_input(self, x: torch.Tensor, row_bytes: int) -> None:
+        """Kernel-specific constraints."""
+
+    def launch(self, x, out, send_rows, recv_rows, row_bytes) -> None:
+        raise NotImplementedError
+
+
 class AllReduceRmsnormOp(Op):
     """run(x, residual, weight, eps=1e-6, gemma_norm=False) -> (out, residual_out)
 
