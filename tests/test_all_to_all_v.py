@@ -15,8 +15,10 @@ random matrices, varying row widths and offsets; new data on each of three
 calls per matrix, and allocations dropped in between. The route planner is
 checked on random matrices: same plan twice, every row sent exactly once, the
 fullest link never fuller than without relays. Bad calls raise on every rank.
-Latency: median of 20 x 20 eager calls, us per call on the slowest rank.
-relay=False is the same kernel on the direct links only.
+Latency: end to end, us, median of 100 calls on the slowest rank. Each call is
+timed alone, from a common start until the GPU is idle, so the host side (row
+count exchange, planning the detours, launch) is in. RCCL is timed the same way.
+relay=0 is the same kernel on the direct links only.
 """
 
 from __future__ import annotations
@@ -32,10 +34,9 @@ import torch.distributed as dist
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # the repo root, for `import commkit`
 import commkit  # noqa: E402
-from utils import init_dist, kernel_label, launch, parse_kernels, print_table, report_accuracy, time_us  # noqa: E402
+from utils import init_dist, kernel_label, launch, parse_kernels, print_table, report_accuracy, time_call_us  # noqa: E402
 
 CONFIGS = {"simple_pull_relay": [{"relay": 0}]}
-ITERS = 20
 WIDTH = 3584
 MiB = 1 << 20
 
@@ -178,15 +179,8 @@ def measure_latency(run, rank, n, rows, label):
         def call(x=x, send=send, recv=recv, out=out):
             run(x, send, recv, out)
 
-        def many(call=call):
-            for _ in range(ITERS):
-                call()
-
-        for _ in range(5):
-            call()
-        torch.cuda.synchronize()
         fullest = max(m[i][j] for i in range(n) for j in range(n) if i != j) * n / rows
-        res.append(dict(case=name, fullest=fullest, kernel=label, us=time_us(many, call, ITERS)))
+        res.append(dict(case=name, fullest=fullest, kernel=label, us=time_call_us(call)))
     return res
 
 
@@ -258,7 +252,7 @@ def main(argv=None) -> int:
             failed += report_accuracy(f"[tp{ws}] all_to_all_v accuracy (bit for bit)", [r[0] for r in ranks])
         if not args.no_perf:
             mib = args.rows * WIDTH * 2 / MiB
-            title = f"[tp{ws}] all_to_all_v, {mib:.0f} MiB sent per rank, us per call (slowest rank)"
+            title = f"[tp{ws}] all_to_all_v, {mib:.0f} MiB sent per rank, us per call end to end (slowest rank)"
             report_perf(title, [r[1] for r in ranks])
     print("\nall passed" if not failed else f"\n{len(failed)} failure(s)")
     return 1 if failed else 0

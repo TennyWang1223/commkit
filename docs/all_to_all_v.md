@@ -77,29 +77,30 @@ not checked in training.
 
 `python tests/test_all_to_all_v.py --rccl`: every rank sends 448 MiB, us per
 call. "fullest" is the fullest pair over an even split; `relay=0` is this
-kernel on the direct links only. Measured 2026-12-28 with GPU event times, which
-leave out the CPU side of a call (about 25 us).
+kernel on the direct links only. Timed end to end like the
+recorded traffic, planning included: each call alone, median of 100, 2026-12-30.
+A second run came out within 1%.
 
 | TP | case | fullest | RCCL | `relay=0` | commkit | vs RCCL |
 |---|---|---|---|---|---|---|
-| 8 | uniform | 1.00x | 1312 | 1107 | **1107** | -15.6% |
-| 8 | hot_pair | 2.60x | 2828 | 2600 | **1346** | -52.4% |
-| 8 | hot_receiver | 1.71x | 1951 | 1775 | **1777** | -8.9% |
-| 8 | skewed0 | 2.36x | 2536 | 2351 | **1393** | -45.1% |
-| 8 | skewed1 | 2.15x | 2376 | 2180 | **1587** | -33.2% |
-| 8 | skewed2 | 2.19x | 2402 | 2217 | **1347** | -43.9% |
-| 4 | uniform | 1.00x | 2461 | 2098 | **2099** | -14.7% |
-| 4 | hot_pair | 2.60x | 5431 | 5130 | **3118** | -42.6% |
-| 4 | hot_receiver | 1.55x | 3291 | 3112 | **3111** | -5.5% |
-| 4 | skewed0 | 1.75x | 3689 | 3484 | **2541** | -31.1% |
-| 4 | skewed1 | 2.12x | 4442 | 4139 | **2552** | -42.5% |
-| 4 | skewed2 | 1.67x | 3675 | 3385 | **2790** | -24.1% |
-| 2 | uniform | 1.00x | 4419 | 4138 | **4138** | -6.4% |
-| 2 | hot_pair | 1.80x | 7591 | 7185 | **7186** | -5.3% |
-| 2 | hot_receiver | 1.20x | 5096 | 4840 | **4840** | -5.0% |
-| 2 | skewed0 | 0.79x | 3397 | 3236 | **3237** | -4.7% |
-| 2 | skewed1 | 1.20x | 5261 | 4949 | **4949** | -5.9% |
-| 2 | skewed2 | 1.32x | 5730 | 5430 | **5431** | -5.2% |
+| 8 | uniform | 1.00x | 1358 | 1140 | **1139** | -16.1% |
+| 8 | hot_pair | 2.60x | 2873 | 2631 | **1380** | -52.0% |
+| 8 | hot_receiver | 1.71x | 1999 | 1809 | **1808** | -9.6% |
+| 8 | skewed0 | 2.36x | 2580 | 2387 | **1436** | -44.3% |
+| 8 | skewed1 | 2.15x | 2403 | 2211 | **1630** | -32.2% |
+| 8 | skewed2 | 2.19x | 2438 | 2247 | **1392** | -42.9% |
+| 4 | uniform | 1.00x | 2491 | 2128 | **2127** | -14.6% |
+| 4 | hot_pair | 2.60x | 5477 | 5157 | **3147** | -42.5% |
+| 4 | hot_receiver | 1.55x | 3339 | 3142 | **3139** | -6.0% |
+| 4 | skewed0 | 1.75x | 3749 | 3515 | **2572** | -31.4% |
+| 4 | skewed1 | 2.12x | 4476 | 4171 | **2578** | -42.4% |
+| 4 | skewed2 | 1.67x | 3688 | 3413 | **2818** | -23.6% |
+| 2 | uniform | 1.00x | 4431 | 4167 | **4164** | -6.0% |
+| 2 | hot_pair | 1.80x | 7636 | 7204 | **7204** | -5.7% |
+| 2 | hot_receiver | 1.20x | 5138 | 4860 | **4858** | -5.4% |
+| 2 | skewed0 | 0.79x | 3417 | 3256 | **3254** | -4.8% |
+| 2 | skewed1 | 1.20x | 5262 | 4970 | **4970** | -5.5% |
+| 2 | skewed2 | 1.32x | 5765 | 5451 | **5449** | -5.5% |
 
 Where a detour cannot help: `hot_receiver` (all links into one GPU are full, so
 there is no free way in) and TP2 (no third GPU). What is left there is the gain
@@ -128,7 +129,7 @@ Choices that mattered:
   call 1 took 2.17 ms instead of 1.50: reading one peer while writing another
   slows down the GPU's own pulls.
 - **One remote load in flight per thread.** More congests the links (16
-  workgroups per link, ms):
+  workgroups per link, ms, GPU event times):
 
   | loads in flight | A 1 | A 2 | B 1 | B 2 | A 1, even |
   |---|---|---|---|---|---|
