@@ -12,63 +12,95 @@ out = a2a.run(x, send_rows, recv_rows)      # rows along dim 0; optional out=
 
 ## Results
 
-8 x MI355X (gfx950), ROCm 7.2.4, RCCL 2.27.7, torch 2.10, 2026-12-28. Slowest
-rank. RCCL is `all_to_all_single` on the nccl backend, measured in the same run.
+8 x MI355X (gfx950), ROCm 7.2.4, RCCL 2.27.7, torch 2.10. RCCL is
+`all_to_all_single` on the nccl backend, measured in the same run.
 
 ### Recorded training traffic, TP8
 
-The split matrices of two MoE training workloads, replayed; bf16 rows of 7168
-bytes. "even" is the same volume spread evenly.
+**What is measured.** Only the all-to-all calls of a training step, not the
+training step itself. The split matrices (how many rows each rank sends to each
+other rank) were recorded in real training runs of two MoE models, A and B, cut
+to 8 layers, three steps each. They are replayed here in the recorded order,
+without the model and with dummy data in the rows.
+
+One step makes 336 all-to-all calls: 8 micro-batches x 7 MoE layers x 6 calls,
+three in the forward pass (tokens to the experts, their probabilities, results
+back) and the same three in the backward pass.
+
+- 224 large ones: bf16 rows of 7168 bytes, 448 MiB per rank on average. These
+  are compared.
+- 112 small ones: the probabilities, 4 bytes per row. commkit takes rows of a
+  multiple of 16 bytes only, so RCCL does them on both sides.
+
+**How it is timed.** End to end, 2026-12-30: all ranks start at the same moment,
+the clock stops when the rank's GPU is idle again, and the slowest rank counts.
+So the row-count exchange, the planning, the launch and the kernel are all in.
+RCCL and commkit are timed the same way, alternating. "even" is the same volume
+spread evenly.
 
 Single calls, ms (100 iterations):
 
 | call | RCCL P50 | commkit P50 | change | RCCL P95 | commkit P95 |
 |---|---|---|---|---|---|
-| A, call 1 | 2.871 | **1.506** | -47.5% | 2.922 | 1.515 |
-| A, call 2 | 2.897 | **1.517** | -47.6% | 2.981 | 1.527 |
-| B, call 1 | 2.630 | **1.962** | -25.4% | 2.671 | 1.971 |
-| B, call 2 | 2.803 | **1.971** | -29.7% | 2.850 | 1.985 |
-| A, call 1, even | 1.338 | **1.114** | -16.8% | 1.361 | 1.121 |
+| A, call 1 | 2.866 | **1.532** | -46.5% | 2.897 | 1.562 |
+| A, call 2 | 2.872 | **1.541** | -46.3% | 2.910 | 1.559 |
+| B, call 1 | 2.628 | **1.988** | -24.4% | 2.666 | 2.003 |
+| B, call 2 | 2.795 | **1.996** | -28.6% | 2.846 | 2.010 |
+| A, call 1, even | 1.355 | **1.135** | -16.2% | 1.379 | 1.143 |
 
-All 336 all-to-all calls of a step, ms (P50 of 10 iterations, three recorded
-steps per workload):
+All 336 all-to-all calls of a training step, back to back, ms (P50 of 10
+iterations), RCCL -> commkit:
 
-| workload | step 1 | step 2 | step 3 | mean | change |
+| model | step 1 | step 2 | step 3 | mean | change |
 |---|---|---|---|---|---|
-| A | 456.6 -> 311.2 | 456.5 -> 315.3 | 420.4 -> 308.6 | 444.5 -> **311.7** | **-29.9%** |
-| B | 408.5 -> 289.0 | 405.4 -> 293.2 | 380.0 -> 287.1 | 397.9 -> **289.8** | **-27.2%** |
-| A, even | 300.7 -> 253.4 | 300.9 -> 253.4 | 300.8 -> 253.4 | 300.8 -> 253.4 | -15.8% |
-| B, even | 300.9 -> 253.4 | 300.8 -> 253.4 | 300.8 -> 253.4 | 300.9 -> 253.4 | -15.8% |
+| A | 454.5 -> 309.4 | 454.7 -> 313.4 | 418.7 -> 306.7 | 442.6 -> **309.8** | **-30.0%** |
+| B | 406.6 -> 287.1 | 403.6 -> 291.3 | 377.9 -> 285.3 | 396.0 -> **287.9** | **-27.3%** |
 
-None of the calls that take RCCL more than 0.5 ms got slower. Tiny calls
-(about 50 us) are on par: -5% to +8%, a few us either way.
+Timed one by one, none of the 224 large calls of any of the six steps is slower
+than RCCL: they take 0.53x to 0.90x its time.
+
+**What it does not say.** A training step does not get 30% faster: its compute,
+its other collectives and the optimizer are not in these numbers. In training
+the ranks also reach a call at different times and may share the links with
+other traffic; that has not been measured.
+
+**Planning** takes 2.2 us (median; at most 9.5 us) over the 672 recorded
+matrices, on an EPYC 9575F.
+
+**The first call on a new allocation is slower than RCCL.** The peers have to
+map the input once: 4.27 ms against 2.88 ms for A, call 1. From the second call
+on that memory it is 1.54 ms. The tables above do not contain this cost.
+PyTorch's allocator reuses memory, so it should be rare after the first steps;
+not checked in training.
 
 ### Synthetic matrices
 
 `python tests/test_all_to_all_v.py --rccl`: every rank sends 448 MiB, us per
 call. "fullest" is the fullest pair over an even split; `relay=0` is this
-kernel on the direct links only.
+kernel on the direct links only. Timed end to end like the
+recorded traffic, planning included: each call alone, median of 100, 2026-12-30.
+A second run came out within 1%.
 
 | TP | case | fullest | RCCL | `relay=0` | commkit | vs RCCL |
 |---|---|---|---|---|---|---|
-| 8 | uniform | 1.00x | 1312 | 1107 | **1107** | -15.6% |
-| 8 | hot_pair | 2.60x | 2828 | 2600 | **1346** | -52.4% |
-| 8 | hot_receiver | 1.71x | 1951 | 1775 | **1777** | -8.9% |
-| 8 | skewed0 | 2.36x | 2536 | 2351 | **1393** | -45.1% |
-| 8 | skewed1 | 2.15x | 2376 | 2180 | **1587** | -33.2% |
-| 8 | skewed2 | 2.19x | 2402 | 2217 | **1347** | -43.9% |
-| 4 | uniform | 1.00x | 2461 | 2098 | **2099** | -14.7% |
-| 4 | hot_pair | 2.60x | 5431 | 5130 | **3118** | -42.6% |
-| 4 | hot_receiver | 1.55x | 3291 | 3112 | **3111** | -5.5% |
-| 4 | skewed0 | 1.75x | 3689 | 3484 | **2541** | -31.1% |
-| 4 | skewed1 | 2.12x | 4442 | 4139 | **2552** | -42.5% |
-| 4 | skewed2 | 1.67x | 3675 | 3385 | **2790** | -24.1% |
-| 2 | uniform | 1.00x | 4419 | 4138 | **4138** | -6.4% |
-| 2 | hot_pair | 1.80x | 7591 | 7185 | **7186** | -5.3% |
-| 2 | hot_receiver | 1.20x | 5096 | 4840 | **4840** | -5.0% |
-| 2 | skewed0 | 0.79x | 3397 | 3236 | **3237** | -4.7% |
-| 2 | skewed1 | 1.20x | 5261 | 4949 | **4949** | -5.9% |
-| 2 | skewed2 | 1.32x | 5730 | 5430 | **5431** | -5.2% |
+| 8 | uniform | 1.00x | 1358 | 1140 | **1139** | -16.1% |
+| 8 | hot_pair | 2.60x | 2873 | 2631 | **1380** | -52.0% |
+| 8 | hot_receiver | 1.71x | 1999 | 1809 | **1808** | -9.6% |
+| 8 | skewed0 | 2.36x | 2580 | 2387 | **1436** | -44.3% |
+| 8 | skewed1 | 2.15x | 2403 | 2211 | **1630** | -32.2% |
+| 8 | skewed2 | 2.19x | 2438 | 2247 | **1392** | -42.9% |
+| 4 | uniform | 1.00x | 2491 | 2128 | **2127** | -14.6% |
+| 4 | hot_pair | 2.60x | 5477 | 5157 | **3147** | -42.5% |
+| 4 | hot_receiver | 1.55x | 3339 | 3142 | **3139** | -6.0% |
+| 4 | skewed0 | 1.75x | 3749 | 3515 | **2572** | -31.4% |
+| 4 | skewed1 | 2.12x | 4476 | 4171 | **2578** | -42.4% |
+| 4 | skewed2 | 1.67x | 3688 | 3413 | **2818** | -23.6% |
+| 2 | uniform | 1.00x | 4431 | 4167 | **4164** | -6.0% |
+| 2 | hot_pair | 1.80x | 7636 | 7204 | **7204** | -5.7% |
+| 2 | hot_receiver | 1.20x | 5138 | 4860 | **4858** | -5.4% |
+| 2 | skewed0 | 0.79x | 3417 | 3256 | **3254** | -4.8% |
+| 2 | skewed1 | 1.20x | 5262 | 4970 | **4970** | -5.5% |
+| 2 | skewed2 | 1.32x | 5765 | 5451 | **5449** | -5.5% |
 
 Where a detour cannot help: `hot_receiver` (all links into one GPU are full, so
 there is no free way in) and TP2 (no third GPU). What is left there is the gain
@@ -82,7 +114,7 @@ of the kernel itself.
 2. **Plan** (`csrc/include/commkit/relay_plan.hpp`). While it lowers the fullest
    link, move 1.75 MiB of the fullest pair i -> j onto i -> k -> j, k being the
    GPU whose two links stay emptiest. Integers only, ties to the lowest rank:
-   every rank gets the same plan. Plans are cached per matrix.
+   every rank gets the same plan. Every call plans anew, plans are not cached.
 3. **Copy**, one kernel per rank, remote reads only, straight out of the peers'
    inputs. Each incoming link is a queue: first the rows this rank relays, into
    its relay buffer; then the direct rows; last the rows others relayed for it,
@@ -97,7 +129,7 @@ Choices that mattered:
   call 1 took 2.17 ms instead of 1.50: reading one peer while writing another
   slows down the GPU's own pulls.
 - **One remote load in flight per thread.** More congests the links (16
-  workgroups per link, ms):
+  workgroups per link, ms, GPU event times):
 
   | loads in flight | A 1 | A 2 | B 1 | B 2 | A 1, even |
   |---|---|---|---|---|---|

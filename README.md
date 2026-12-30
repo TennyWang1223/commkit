@@ -4,7 +4,7 @@ Communication kernels for AMD GPUs, one kernel per name. HIP kernels, a thin
 Python layer, torch unit tests, JIT compilation (the aiter layout, without
 aiter's dispatch). The kernels are ported from aiter's custom all-reduce,
 except `all_to_all_v`, which is new here
-([27% to 30% less time than RCCL on recorded training traffic](docs/all_to_all_v.md)).
+([27% to 30% less all-to-all time than RCCL on recorded training traffic](docs/all_to_all_v.md)).
 
 ```python
 import torch, torch.distributed as dist

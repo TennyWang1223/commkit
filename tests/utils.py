@@ -6,6 +6,7 @@ launch()      runs worker(rank, world_size, port, *args) in one process per GPU
               never comes), stops the run with that message.
 init_dist()   cuda device + torch.distributed on gloo (no RCCL).
 time_us()     median per-call latency of a launch function, CUDA events.
+time_call_us()  the same end to end on the wall clock, host work included.
 print_table() a pandas DataFrame to the terminal.
 """
 
@@ -15,6 +16,7 @@ import multiprocessing as mp
 import re
 import socket
 import statistics
+import time
 import traceback
 
 import pandas as pd
@@ -120,6 +122,28 @@ def time_us(run, warm, iters: int, repeats: int = 20) -> float:
         stop.synchronize()
         times.append(start.elapsed_time(stop) * 1000 / iters)
     return statistics.median(times)
+
+
+def time_call_us(call, warm: int = 5, iters: int = 100) -> float:
+    """End-to-end latency of one call(), us: median over `iters` of the slowest
+    rank's time from a common start until its GPU is idle again. Unlike time_us,
+    calls do not overlap, so host work before the launch counts in full. The
+    start is a point on the monotonic clock, which a node's processes share."""
+    times = torch.zeros(iters, dtype=torch.int64)
+    for i in range(-warm, iters):
+        torch.cuda.synchronize()
+        dist.barrier()
+        start = torch.tensor([time.perf_counter_ns() + 2_000_000])
+        dist.broadcast(start, 0)
+        t0 = int(start)
+        while time.perf_counter_ns() < t0:
+            pass
+        call()
+        torch.cuda.synchronize()
+        if i >= 0:
+            times[i] = time.perf_counter_ns() - t0
+    dist.all_reduce(times, dist.ReduceOp.MAX)
+    return statistics.median(times.tolist()) / 1000
 
 
 def time_eager_graph(eager_run, eager_warm, graph_run, graph_warm, iters: int, rounds: int = 3):
