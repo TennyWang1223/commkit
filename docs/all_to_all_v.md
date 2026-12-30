@@ -12,42 +12,73 @@ out = a2a.run(x, send_rows, recv_rows)      # rows along dim 0; optional out=
 
 ## Results
 
-8 x MI355X (gfx950), ROCm 7.2.4, RCCL 2.27.7, torch 2.10, 2026-12-28. Slowest
-rank. RCCL is `all_to_all_single` on the nccl backend, measured in the same run.
+8 x MI355X (gfx950), ROCm 7.2.4, RCCL 2.27.7, torch 2.10. RCCL is
+`all_to_all_single` on the nccl backend, measured in the same run.
 
 ### Recorded training traffic, TP8
 
-The split matrices of two MoE training workloads, replayed; bf16 rows of 7168
-bytes. "even" is the same volume spread evenly.
+**What is measured.** Only the all-to-all calls of a training step, not the
+training step itself. The split matrices (how many rows each rank sends to each
+other rank) were recorded in real training runs of two MoE models, A and B, cut
+to 8 layers, three steps each. They are replayed here in the recorded order,
+without the model and with dummy data in the rows.
+
+One step makes 336 all-to-all calls: 8 micro-batches x 7 MoE layers x 6 calls,
+three in the forward pass (tokens to the experts, their probabilities, results
+back) and the same three in the backward pass.
+
+- 224 large ones: bf16 rows of 7168 bytes, 448 MiB per rank on average. These
+  are compared.
+- 112 small ones: the probabilities, 4 bytes per row. commkit takes rows of a
+  multiple of 16 bytes only, so RCCL does them on both sides.
+
+**How it is timed.** End to end, 2026-12-30: all ranks start at the same moment,
+the clock stops when the rank's GPU is idle again, and the slowest rank counts.
+So the row-count exchange, the planning, the launch and the kernel are all in.
+RCCL and commkit are timed the same way, alternating. "even" is the same volume
+spread evenly.
 
 Single calls, ms (100 iterations):
 
 | call | RCCL P50 | commkit P50 | change | RCCL P95 | commkit P95 |
 |---|---|---|---|---|---|
-| A, call 1 | 2.871 | **1.506** | -47.5% | 2.922 | 1.515 |
-| A, call 2 | 2.897 | **1.517** | -47.6% | 2.981 | 1.527 |
-| B, call 1 | 2.630 | **1.962** | -25.4% | 2.671 | 1.971 |
-| B, call 2 | 2.803 | **1.971** | -29.7% | 2.850 | 1.985 |
-| A, call 1, even | 1.338 | **1.114** | -16.8% | 1.361 | 1.121 |
+| A, call 1 | 2.866 | **1.532** | -46.5% | 2.897 | 1.562 |
+| A, call 2 | 2.872 | **1.541** | -46.3% | 2.910 | 1.559 |
+| B, call 1 | 2.628 | **1.988** | -24.4% | 2.666 | 2.003 |
+| B, call 2 | 2.795 | **1.996** | -28.6% | 2.846 | 2.010 |
+| A, call 1, even | 1.355 | **1.135** | -16.2% | 1.379 | 1.143 |
 
-All 336 all-to-all calls of a step, ms (P50 of 10 iterations, three recorded
-steps per workload):
+All 336 all-to-all calls of a training step, back to back, ms (P50 of 10
+iterations), RCCL -> commkit:
 
-| workload | step 1 | step 2 | step 3 | mean | change |
+| model | step 1 | step 2 | step 3 | mean | change |
 |---|---|---|---|---|---|
-| A | 456.6 -> 311.2 | 456.5 -> 315.3 | 420.4 -> 308.6 | 444.5 -> **311.7** | **-29.9%** |
-| B | 408.5 -> 289.0 | 405.4 -> 293.2 | 380.0 -> 287.1 | 397.9 -> **289.8** | **-27.2%** |
-| A, even | 300.7 -> 253.4 | 300.9 -> 253.4 | 300.8 -> 253.4 | 300.8 -> 253.4 | -15.8% |
-| B, even | 300.9 -> 253.4 | 300.8 -> 253.4 | 300.8 -> 253.4 | 300.9 -> 253.4 | -15.8% |
+| A | 454.5 -> 309.4 | 454.7 -> 313.4 | 418.7 -> 306.7 | 442.6 -> **309.8** | **-30.0%** |
+| B | 406.6 -> 287.1 | 403.6 -> 291.3 | 377.9 -> 285.3 | 396.0 -> **287.9** | **-27.3%** |
 
-None of the calls that take RCCL more than 0.5 ms got slower. Tiny calls
-(about 50 us) are on par: -5% to +8%, a few us either way.
+Timed one by one, none of the 224 large calls of any of the six steps is slower
+than RCCL: they take 0.53x to 0.90x its time.
+
+**What it does not say.** A training step does not get 30% faster: its compute,
+its other collectives and the optimizer are not in these numbers. In training
+the ranks also reach a call at different times and may share the links with
+other traffic; that has not been measured.
+
+**Planning** takes 2.2 us (median; at most 9.5 us) over the 672 recorded
+matrices, on an EPYC 9575F.
+
+**The first call on a new allocation is slower than RCCL.** The peers have to
+map the input once: 4.27 ms against 2.88 ms for A, call 1. From the second call
+on that memory it is 1.54 ms. The tables above do not contain this cost.
+PyTorch's allocator reuses memory, so it should be rare after the first steps;
+not checked in training.
 
 ### Synthetic matrices
 
 `python tests/test_all_to_all_v.py --rccl`: every rank sends 448 MiB, us per
 call. "fullest" is the fullest pair over an even split; `relay=0` is this
-kernel on the direct links only.
+kernel on the direct links only. Measured 2026-12-28 with GPU event times, which
+leave out the CPU side of a call (about 25 us).
 
 | TP | case | fullest | RCCL | `relay=0` | commkit | vs RCCL |
 |---|---|---|---|---|---|---|
@@ -82,7 +113,7 @@ of the kernel itself.
 2. **Plan** (`csrc/include/commkit/relay_plan.hpp`). While it lowers the fullest
    link, move 1.75 MiB of the fullest pair i -> j onto i -> k -> j, k being the
    GPU whose two links stay emptiest. Integers only, ties to the lowest rank:
-   every rank gets the same plan. Plans are cached per matrix.
+   every rank gets the same plan. Every call plans anew, plans are not cached.
 3. **Copy**, one kernel per rank, remote reads only, straight out of the peers'
    inputs. Each incoming link is a queue: first the rows this rank relays, into
    its relay buffer; then the direct rows; last the rows others relayed for it,

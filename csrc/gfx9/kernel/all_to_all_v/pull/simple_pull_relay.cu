@@ -157,16 +157,10 @@ class RelayExchange
         if(!bad.empty())
             throw std::invalid_argument(bad);
 
-        auto it = plans_.find({m, row_bytes});
-        if(it == plans_.end())
-        {
-            if(plans_.size() >= 4096)
-                plans_.clear();
-            const int64_t unit = std::max<int64_t>(1, relay_unit_ / row_bytes);
-            it = plans_.emplace(std::make_pair(m, row_bytes), planRelays(m, n_, unit, relay_, relay_bytes_ / row_bytes))
-                     .first;
-        }
-        launchPlan(m, it->second, in, toPtr<char>(dst), row_bytes, (uint32_t)seq, toStream(stream));
+        // planned anew on every call: a few us, not worth a cache
+        const int64_t unit   = std::max<int64_t>(1, relay_unit_ / row_bytes);
+        const RelayPlan plan = planRelays(m, n_, unit, relay_, relay_bytes_ / row_bytes);
+        launchPlan(m, plan, in, toPtr<char>(dst), row_bytes, (uint32_t)seq, toStream(stream));
     }
 
     // of the last call, which must have finished: (kernel us, [(peer, rows, relayed rows, end us)])
@@ -355,7 +349,6 @@ class RelayExchange
     int64_t chunk_;
     Board* board_ = nullptr;
     uint64_t seq_ = 0;
-    std::map<std::pair<RowMatrix, int64_t>, RelayPlan> plans_;
     std::map<std::pair<uint64_t, uint64_t>, hipIpcMemHandle_t> handles_;          // own allocations
     std::map<std::pair<int, uint64_t>, std::pair<uint64_t, void*>> inputs_;       // (rank, base) -> (id, mapping)
     std::vector<std::array<int64_t, 3>> last_;
